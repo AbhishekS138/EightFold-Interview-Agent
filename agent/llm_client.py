@@ -1,4 +1,7 @@
 # agent/llm_client.py
+# Thin wrapper over HuggingFace InferenceClient with name safety.
+# Coded by Abhishek Sahoo
+
 import os
 from dotenv import load_dotenv
 from huggingface_hub import InferenceClient
@@ -15,19 +18,14 @@ class LLM:
     def __init__(self, model_name: str = DEFAULT_MODEL):
         self.model = model_name
         self.client = InferenceClient(token=HF_TOKEN)
-        # stored chat history used for context-aware calls via self.chat()
         self.history = []
         self.system_prompt = {
             "role": "system",
-            "content": "You are a helpful interview assistant. Ask concise interview questions and follow up when answers are short or lack examples."
+            "content": "You are a helpful interview assistant. Ask concise interview questions and follow up when needed."
         }
         self.history.append(self.system_prompt)
 
     def chat(self, user_input: str):
-        """
-        Stateful chat: append the user input to history, call the chat completion,
-        then append assistant response to history (keeps conversation state).
-        """
         self.history.append({"role": "user", "content": user_input})
         completion = self.client.chat.completions.create(
             model=self.model,
@@ -39,27 +37,25 @@ class LLM:
 
     def chat_once(self, prompt: str, system_override: str = None, address_name: str = None, max_tokens: int = 512):
         """
-        One-off chat completion that does NOT modify `self.history`.
-        Useful for generating follow-ups, intros, and name-addressing lines without polluting state.
-
-        - `system_override`: optional system message string to use for this single call.
-        - `address_name`: if provided, we hint to the model to address the candidate by name where appropriate.
+        One-off chat that does not mutate session history.
+        IMPORTANT: If address_name is None we add a system instruction telling the model
+        NOT to invent or use any names. This prevents hallucinated names like 'John' when no name was provided.
         """
         messages = []
         if system_override:
             messages.append({"role": "system", "content": system_override})
         else:
-            # include a minimal system instruction to keep the assistant focused
             messages.append(self.system_prompt)
 
-        # If we want the model to address the user by name, include a small instruction
         if address_name:
-            # Keep this instruction short and explicit to prevent the model from assuming identity
             name_instr = (
                 f"Address the candidate by their first name '{address_name.split()[0]}', "
-                "but do NOT use their name as the interviewer's name or say 'I'm <name>'."
+                "but do NOT use their name as the interviewer's name."
             )
             messages.append({"role": "system", "content": name_instr})
+        else:
+            # explicit instruction: do not invent names if none provided
+            messages.append({"role": "system", "content": "Do NOT invent or use any personal names in your response if no candidate name is provided."})
 
         messages.append({"role": "user", "content": prompt})
 
@@ -71,5 +67,4 @@ class LLM:
         return reply
 
     def reset(self):
-        """Reset history to only the system prompt (useful to restart a session)."""
         self.history = [self.system_prompt]

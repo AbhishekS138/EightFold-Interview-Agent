@@ -1,19 +1,19 @@
 # app.py
-"""
-Interview Practice Partner - CLI entrypoint (upgraded adaptive agent)
-Uses the adaptive InterviewSession (LLM-driven questions, follow-ups, short-term memory).
+# CLI entrypoint for Interview Practice Partner.
+# Coded by Abhishek Sahoo
+#
+# Uses InterviewSession to run an interactive mock interview and then
+# generates a final feedback report using the session's LLM.
 
-Assignment brief local path (for README / submission reference):
-/mnt/data/AI Agent Building Assignment - Eightfold.pdf
-"""
 import sys
 from agent.interview_flow import InterviewSession
 from agent.feedback import generate_feedback_report
 
-# Local path to the assignment brief (provided by user / uploaded file)
-ASSIGNMENT_BRIEF_PATH = "/mnt/data/AI Agent Building Assignment - Eightfold.pdf"
-
-def choose(prompt, options):
+def choose(prompt: str, options: list[str]) -> str:
+    """
+    Show a simple numbered menu and return the chosen option.
+    Defaults to the first option if the user presses Enter or provides invalid input.
+    """
     print(prompt)
     for i, o in enumerate(options, start=1):
         print(f"{i}. {o}")
@@ -26,12 +26,13 @@ def choose(prompt, options):
             return options[idx]
     except Exception:
         pass
-    print("Invalid choice, picking first.")
+    print("Invalid choice, defaulting to the first option.")
     return options[0]
 
-def main():
+
+def main() -> None:
+    """Run the interactive interview CLI session."""
     print("=== Interview Practice Partner (CLI) ===\n")
-    print(f"(Assignment brief available at: {ASSIGNMENT_BRIEF_PATH})\n")
 
     role = choose("Choose role:", ["software_engineer", "sales", "retail_associate"])
 
@@ -40,7 +41,7 @@ def main():
     if name:
         session.set_user_name(name)
 
-    # Generate and show dynamic intro
+    # Generate and show a short dynamic intro from the agent
     intro = session.generate_intro()
     print("\n" + intro)
     ready = input("\nType 'yes' to start or anything else to cancel: ").strip().lower()
@@ -50,13 +51,11 @@ def main():
 
     print("\nStarting interview. Type 'END' to finish early.\n")
 
-    # We will keep the last_answer and pass it to next_question() each loop.
     last_answer = None
 
+    # Main interview loop
     while not session.finished():
-        # Ask the next question. For the first iteration, pass None.
         q = session.next_question(last_answer)
-        # If the LLM returned something empty or None, break to avoid infinite loop
         if not q:
             print("\n[Agent] Unable to produce the next question. Ending session.")
             break
@@ -67,15 +66,15 @@ def main():
             print("\nEnding interview early at user request.\n")
             break
 
-        # Record answer and set it as last_answer for the next iteration
         session.record_answer(ans)
         last_answer = ans
 
-    # End of interview: generate feedback
+    # Wrap up and generate feedback report
     print("\nInterview finished. Generating feedback...\n")
     data = session.summary()
-    report = generate_feedback_report(data["questions"], data["answers"])
+    report = generate_feedback_report(data, session.llm)
     print(report)
+
 
 if __name__ == "__main__":
     try:
