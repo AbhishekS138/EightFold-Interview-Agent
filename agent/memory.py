@@ -23,6 +23,9 @@ class Memory:
         self.menu_valid_for_rounds: int = 1
         self.interjection_history: List[Dict[str, Any]] = []
 
+        # confusion tracking (for escalation if repeated)
+        self.confusion_history: List[Dict[str, Any]] = []
+
     def set_persona(self, name: str, role: str):
         self.name = name or ""
         self.role = role or ""
@@ -107,3 +110,24 @@ class Memory:
 
     def clear_interjections(self):
         self.interjection_history = []
+
+    # confusion trackers
+    def record_confusion(self, round_idx: int, text: str):
+        """Record that the candidate was confused for this round."""
+        self.confusion_history.append({"round": round_idx, "text": text})
+
+    def confusion_count_last_question(self, last_question_round: int = None) -> int:
+        """
+        Count confusion events for the last question window.
+        If last_question_round is None, consider recent window (last 3 rounds).
+        """
+        if not self.confusion_history:
+            return 0
+        if last_question_round is None:
+            threshold_round = max(0, self.confusion_history[-1]["round"] - 3)
+            return sum(1 for itm in self.confusion_history if itm["round"] >= threshold_round)
+        else:
+            return sum(1 for itm in self.confusion_history if itm["round"] == last_question_round)
+
+    def clear_confusion(self):
+        self.confusion_history = []
