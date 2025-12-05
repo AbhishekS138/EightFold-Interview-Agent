@@ -1,10 +1,6 @@
 # agent/executor.py
 # Turn planned actions into text the interviewer speaks.
 # Coded by Abhishek Sahoo
-#
-# Added: ensure memory.set_menu_active(...) is called whenever the agent offers
-# the user the single-word menu options ('example'/'switch'). Uses a safe fallback
-# for round_num (memory.last_q_index()) if needed.
 
 from typing import Dict, Any
 import textwrap
@@ -16,21 +12,8 @@ def execute_action(action: Dict[str, Any], llm, memory, last_question: str, last
     t = action.get("type")
     payload = action.get("payload", {})
 
-    # helper: safe menu activation with fallback round
-    def ensure_menu_active_for_next_round(valid_for_rounds: int = 1):
-        cur = round_num
-        try:
-            if not isinstance(cur, int) or cur < 0:
-                cur = memory.last_q_index()
-                if cur is None:
-                    cur = 0
-        except Exception:
-            cur = memory.last_q_index() if hasattr(memory, "last_q_index") else 0
-        # set menu active for the round we just executed (so next user single-word reply is honored)
-        memory.set_menu_active(current_round=cur, valid_for_rounds=valid_for_rounds)
-
-    # handle a single-turn interjection (user asked back)
     if t == "handle_interjection":
+        # record the interjection for history and gentle handling
         memory.record_interjection(round_num, last_answer)
         name = memory.name.split()[0] if memory.name else ""
 
@@ -50,12 +33,11 @@ Task:
 Original question: "{last_question}"
 Candidate interjection: "{last_answer}"
 """
-        # do not activate menu here; this is a gentle redirect
         return llm.chat_once(prompt, address_name=name if name else None)
 
-    # persistent interjection -> firm redirect + offer menu
     if t == "persistent_interjection":
         name = memory.name.split()[0] if memory.name else ""
+
         prompt = f"""
 The candidate repeatedly avoided answering questions and gave unrelated personal comments.
 
@@ -67,8 +49,7 @@ Instructions:
 
 Original question: "{last_question}"
 """
-        # make the single-word menu active so 'switch' or 'example' will be honored next
-        ensure_menu_active_for_next_round(valid_for_rounds=1)
+        memory.set_menu_active(round_num, valid_for_rounds=1)
         return llm.chat_once(prompt, address_name=name if name else None)
 
     if t == "handle_personal_offtopic":
@@ -90,10 +71,9 @@ Task:
 Original question: "{last_question}"
 Candidate comment: "{last_answer}"
 """
-        # gentle redirect; do not active menu here (keep it simple)
         return llm.chat_once(prompt, address_name=name if name else None)
 
-    # ask follow-up for short / weak answers
+    # ask follow-up for short/weak answers
     if t == "ask_followup":
         prompt = (
             f"The candidate answered: \"{last_answer}\". Create one concise follow-up that asks for a specific example, "
@@ -115,41 +95,75 @@ Candidate comment: "{last_answer}"
             "sales": "Tell me about a time you persuaded a hesitant customer to try your solution.",
             "communication": "Describe a time you explained a technical idea to a non-technical person.",
             "closing": "How do you approach closing a deal once the prospect shows interest?",
-            "objections": "How do you handle objections when a prospect raises doubts about price?"
+            "objections": "Give an example of how you addressed pricing objections from a client."
         }
-        starter = mapping.get(new_topic, "Tell me about a time you solved a problem with limited resources.")
-        return llm.chat_once(starter, address_name=memory.name if memory.name else None)
+        starter = mapping.get(new_topic, f"Tell me about your experience related to {new_topic}.")
+        name = memory.name.split()[0] if memory.name else ""
+        preface = f"Okay — let's switch topics to {new_topic}." if not name else f"Okay {name} — let's switch topics to {new_topic}."
+        memory.reset_feedback_suppression()
+        memory.clear_interjections()
+        return f"{preface}\n\nInterviewer: {starter}"
 
-    # provide coaching / corrective feedback (and offer menu)
+    # show model example answer
+    if t == "show_example":
+        prompt = textwrap.dedent(f"""
+        The last question was: '{last_question}'.
+        Provide a model example answer that is strong, complete, 3–5 sentences,
+        and appropriate for a college-level candidate.
+        """).strip()
+        memory.reset_feedback_suppression()
+        memory.clear_interjections()
+        return llm.chat_once(prompt, address_name=memory.name if memory.name else None)
+
+    # generate coach feedback
     if t == "provide_feedback":
         reason = payload.get("reason", "general")
         tone = payload.get("tone", "constructive")
-        name = memory.name.split()[0] if memory.name else ""
+        if memory.last_feedback_was_similar(reason):
+            return ""
 
-        # build a concise feedback message
-        prompt = f"""
-You are a concise interview coach. The candidate's last answer: "{last_answer}".
-Provide a short feedback paragraph addressing: tone={tone}, reason={reason}.
-Then suggest either 'switch' or 'example' as an option the candidate may type to continue.
-Keep it constructive and concise (2-4 sentences).
-"""
-        # set menu active so a following single-word reply like 'example' or 'switch' is honoured
-        ensure_menu_active_for_next_round(valid_for_rounds=1)
-        return llm.chat_once(prompt, address_name=name if name else None)
+        if tone == "negative":
+            coaching_style = "Be honest and direct. Point out the issue and one corrective action."
+        else:
+            coaching_style = "Be constructive. Note a strength and one improvement."
 
-    # show a sample/model example answer (does not advance round)
-    if t == "show_example":
-        name = memory.name.split()[0] if memory.name else ""
-        prompt = f"""
-Provide a short model answer (40-80 words) for the last question: "{last_question}".
-Label it clearly as a sample answer and keep it actionable and concrete.
-"""
-        return llm.chat_once(prompt, address_name=name if name else None)
+        short_prompt = textwrap.dedent(f"""
+        You are an interview coach. The candidate answered: "{last_answer}" to: "{last_question}".
+        Style: {coaching_style}
+        Provide a concise 2-3 sentence coaching message.
+        """).strip()
 
-    # default: ask a new question
-    if t == "ask_new_question":
-        prompt = "Create a short, college-level interview question related to software engineering project experience."
+        fb = llm.chat_once(short_prompt, address_name=memory.name if memory.name else None)
+        next_line = "\n\nIf you'd like, we can switch topics or I can give a quick example. Type 'switch' or 'example'."
+        memory.set_menu_active(current_round=round_num, valid_for_rounds=1)
+        return fb + next_line
+
+    # offer choice to candidate
+    if t == "offer_choice":
+        opts = payload.get("options", ["deeper", "move_on"])
+        memory.set_menu_active(current_round=round_num, valid_for_rounds=1)
+        return f"Would you like a deeper technical follow-up or should we move to another topic? (type 'deeper' or 'move on')"
+
+    # summarize recent answers
+    if t == "summarize":
+        prompt = (
+            "Summarize the candidate's recent answers in 2-3 concise sentences and mention 2 quick action items for improvement."
+        )
         return llm.chat_once(prompt, address_name=memory.name if memory.name else None)
 
-    # fallback safe return
-    return ""
+    # ask any new role-appropriate question
+    if t == "ask_new_question":
+        prompt = (
+            f"Generate one short, role-appropriate interview question for a {memory.role} role. "
+            "Keep it clear and answerable by a college-level candidate."
+        )
+        return llm.chat_once(prompt, address_name=memory.name if memory.name else None)
+
+    # handle joke replies
+    if t == "handle_joke":
+        name = memory.name.split()[0] if memory.name else ""
+        return (f"Ha — good one{(' ' + name) if name else ''}. Let's get back on track: "
+                f"Could you answer: \"{last_question}\" when you're ready?")
+
+    # fallback response
+    return "Okay — let's continue. Ask me the next question when ready."
